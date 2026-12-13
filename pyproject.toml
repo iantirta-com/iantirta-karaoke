@@ -43,7 +43,9 @@ classifiers = [
 ]
 
 dependencies = [
-    "yt-dlp"
+    "yt-dlp",
+    "requests",
+    "iantirta-lazy_import"
 ]
 
 
