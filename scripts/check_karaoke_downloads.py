@@ -1,24 +1,25 @@
 from __future__ import annotations
 
-from collections import Counter
-from dataclasses import asdict, dataclass, field
+import itertools
 import json
 import logging
-import itertools
 import os
 import re
+from collections import Counter
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from iantirta.karaoke import ClientKaraokeWorker
 from iantirta.telemetry import netsvc
+
+from iantirta.karaoke import ClientKaraokeWorker
 
 logger = logging.getLogger(__name__)
 
 HF_HOST = "huggingface.co"
 
-ILLEGAL_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+ILLEGAL_CHARS_RE = re.compile(r'[<>:"/\\|?*.\x00-\x1f]')
 RESERVED_NAMES_RE = re.compile(
     r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$", re.IGNORECASE
 )
@@ -85,7 +86,7 @@ class KaraokeRecordsValidator:
         )
         self._files = None
         self._records = None
-        self.seen_title = set()
+        self.seen_title = {}
         self.repo_id = self.api.storage.repo_id
 
         self.error_report = ErrorReport()
@@ -95,11 +96,19 @@ class KaraokeRecordsValidator:
         self.error_records = 0
         self.valid_records = 0
 
-    def _get_files(self):
+        self.cache_path = Path(__file__).with_name("cache_hf_files.json")
+        self.outpath = Path(__file__).with_name("validation_report.json")
+
+        self.to_update_title = []
+        self.to_update_duplicate_title = []
+
+    def _get_files(self, use_cache: bool = True):
         """
         Build a `{repo_path: byte_size}`
         map in a single recursive tree scan.
         """
+        if use_cache and self.cache_path.exists():
+            return json.loads(self.cache_path.read_text(encoding="utf-8"))
         repo_id = self.api.storage.repo_id
         client = self.api.storage.client
         logger.info("Indexing Hugging Face dataset files for repo '%s'...", repo_id)
@@ -119,7 +128,8 @@ class KaraokeRecordsValidator:
                 index[path] = None
 
         logger.info("Indexed %d files from storage.", len(index))
-        logger.debug(f"HF Indexed Path scheme: {dict(itertools.islice(index.items(), 10))}")
+        # logger.debug(f"HF Indexed Path scheme: {dict(itertools.islice(index.items(), 10))}")
+        self.cache_path.write_text(json.dumps(index), encoding="utf-8")
         return index
 
     def _get_records(self):
@@ -194,8 +204,9 @@ class KaraokeRecordsValidator:
                 code="ILLEGAL_TITLE",
                 reason=f"title is illegal for filename: {title}"
             )
+            self.to_update_title.append((record_id, title))
             return
-        
+
         if RESERVED_NAMES_RE.match(title):
             self.error_records += 1
             self.error_report.add(
@@ -215,14 +226,18 @@ class KaraokeRecordsValidator:
             return
 
         if title in self.seen_title:
+            duplicate_id = self.seen_title[title]
             self.error_records += 1
             self.error_report.add(
                 record_id,
                 code="DUPLICATED_TITLE",
-                reason=f"Duplicate title for filename: {title}"
+                reason=f"Duplicate title for filename: {title} | for id: {duplicate_id}"
+            )
+            self.to_update_duplicate_title.append(
+                (record_id, duplicate_id, title)
             )
             return
-        self.seen_title.add(title)
+        self.seen_title[title] = record_id
 
         if not isinstance(metadata, dict) or not metadata:
             self.error_records += 1
@@ -350,6 +365,18 @@ class KaraokeRecordsValidator:
         if self.total_records != (self.valid_records + self.error_records + self.incomplete_records):
             logger.error("Missmatch count error and valid to total records.")
 
+        self.outpath.write_text(
+                json.dumps(
+                    {
+                        "summary": summary,
+                        "issues": self.error_report.issues,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+        logger.info("Full report written to %s", self.outpath.resolve())
+
     def run(self):
         for record in self.records:
             self.total_records += 1
@@ -358,42 +385,32 @@ class KaraokeRecordsValidator:
 
         self.print_summary()
 
+        if self.to_update_title:
+            for _id, _title in self.to_update_title:
+                res = self.api.make_json_request(
+                    "POST",
+                    "/json/2/karaoke.karaoke/write",
+                    {
+                        "ids": [_id],
+                        "vals": {"title": ILLEGAL_CHARS_RE.sub("_", _title)},
+                    },
+                )
+                print(_id, res)
 
-def main() -> None:
-    api = create_api()
-    report = run_audit(api, check_orphans=True, check_total_size=True)
-
-    summary = report.summary()
-    logger.info("Audit complete: %s", json.dumps(summary, indent=2))
-
-    for issue in report.issues[:25]:
-        logger.warning(
-            "[record=%s] %s: %s%s",
-            issue.record_id,
-            issue.code,
-            issue.message,
-            f" ({issue.uri})" if issue.uri else "",
-        )
-
-    if len(report.issues) > 25:
-        logger.warning("... and %d more issues. See validation_report.json.", len(report.issues) - 25)
-
-    output_path = Path("validation_report.json")
-    output_path.write_text(
-        json.dumps(
-            {
-                "summary": summary,
-                "issues": [asdict(i) for i in report.issues],
-                "orphan_files": report.orphan_files,
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-    logger.info("Full report written to %s", output_path.resolve())
+        if self.to_update_duplicate_title:
+            for _id, _dup_id, _title in self.to_update_duplicate_title:
+                res = self.api.make_json_request(
+                    "POST",
+                    "/json/2/karaoke.karaoke/write",
+                    {
+                        "ids": [_id],
+                        "vals": {"title": _title + "(2)"},
+                    },
+                )
+                print(_id, res)
 
 
 if __name__ == "__main__":
     netsvc.setup_logger(__name__, default_level=logging.DEBUG)
-    # main()
-    KaraokeRecordsValidator().run()
+    validator = KaraokeRecordsValidator()
+    validator.run()
