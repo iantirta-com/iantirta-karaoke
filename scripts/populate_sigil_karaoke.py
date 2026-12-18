@@ -19,7 +19,7 @@ def main():
             "source_url": f"test_{i}",
             "karaoke_type": "basic"
         }
-        for i in range(1000)
+        for i in range(1000, 31000)
     ]
     res = api.make_json_request(
         'POST',
