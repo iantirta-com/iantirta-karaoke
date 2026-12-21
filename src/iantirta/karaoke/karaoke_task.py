@@ -6,9 +6,11 @@ from __future__ import annotations
 import logging
 import subprocess
 import traceback
+import time
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
+from functools import wraps
 
 if TYPE_CHECKING:
     from iantirta.audio import AudioSegment
@@ -24,6 +26,33 @@ if TYPE_CHECKING:
 __all__ = [
     "KaraokeTask"
 ]
+
+def track_stats(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        start = time.perf_counter_ns()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            elapsed = time.perf_counter_ns() - start
+            logger = None
+            if args:
+                instance = args[0]
+                logger = getattr(instance, "logger")
+
+                if logger is None and hasattr(instance, '__class__'):
+                    logger = logging.getLogger(f"{instance.__class__.__module__}.{instance.__class__.__name__}")
+
+            if logger is None:
+                logger = logging.getLogger(fn.__module__)
+
+            elapsed_ms = elapsed / 1_000_000_000
+
+            # You can either aggregate stats here, or log immediately. 
+            # Here we just log the execution time immediately as an example.
+            logger.stats(f"Execution stats for '{fn.__name__}': {elapsed_ms:.3f} ms")
+
+    return wrapper
 
 
 @dataclass
@@ -460,6 +489,7 @@ class KaraokeTask:
         self._normalize_title()
 
     @property
+    @track_stats
     def lyric(self) -> str:
         if self._lyric is None:
             self.get_lyric()
@@ -470,6 +500,7 @@ class KaraokeTask:
         self._lyric = value
 
     @property
+    @track_stats
     def video_path(self) -> Path:
         if self._video_path is None:
             self.get_video_path()
