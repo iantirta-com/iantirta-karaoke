@@ -18,9 +18,9 @@ def get_worker_api_token(
     ).hexdigest()
 
 if __name__ == '__main__':
-    worker_name: str = 'Kaggle Worker `crows.nony1@gmail.com`'
-    worker_code: str = 'none'
-    secret: str = 'd7e28c67-de44-41e7-830d-dc0f8129d5cd'
+    worker_name: str = 'Colab Worker <tirtamoto@gmail.com>'
+    worker_code: str = 'colab'
+    secret: str = '278e3b1b-248b-4676-8f77-025c116dbe81'
     values = (worker_name, worker_code,)
     token_str = '|'.join(
         str(val) for val in values
