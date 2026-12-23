@@ -7,6 +7,7 @@ import logging
 import subprocess
 import traceback
 import time
+import os
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -456,7 +457,10 @@ class KaraokeTask:
 
         if self.karaoke_path is None:
             # Calling this will auto download if not exist.
-            self.karaoke_path = self.video_path.with_name(f"{self.artist} - {self.title}.mkv")
+            safe_artist = self.artist.replace(os.path.sep, '_')
+            self.karaoke_path = self.video_path.with_name(
+                f"{safe_artist} - {self.title}.mkv"
+            )
 
         if self.karaoke_type == "plus":
             self.logger.debug(
